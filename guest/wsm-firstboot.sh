@@ -60,7 +60,10 @@ EOF
 chmod 644 /etc/ssh/sshd_config.d/010-wsm.conf
 /usr/sbin/sshd -t
 
-# 5. GUI autologin material (used only when `wsm gui start` enables the session)
+# 5. GUI autologin material & reims-vgpu Metal error mode (used when `wsm gui start` enables the session;
+#    without METAL_ERROR_MODE=5 iconservicesagent/Dock crash-loop on Tahoe)
+defaults write /Library/Preferences/.GlobalPreferences METAL_ERROR_MODE -int 5
+chmod 644 /Library/Preferences/.GlobalPreferences.plist
 /usr/bin/perl -e '
     my @k = (0x7d,0x89,0x52,0x23,0xd2,0xbc,0xdd,0xea,0xa3,0xb9,0x1f);
     my @p = unpack("C*", $ARGV[0]); push @p, 0;

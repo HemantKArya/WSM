@@ -191,6 +191,7 @@ impl Vm {
         let tmpl = rt.oc_template(wsm_core::hostinfo::cpu_vendor().oc_variant());
         opencore::make_image(&tmpl, &oc, VCPUS, &id, |cfg| {
             opencore::no_picker(cfg)?;
+            opencore::set_log_target(cfg, 0)?;
             if single_user { opencore::add_boot_args(cfg, "-s")?; }
             Ok(())
         })?;
@@ -319,30 +320,6 @@ impl Console {
         }
     }
 
-    /// Wait for a boot (a `Kernel boot args:` line after `from`) whose args do not contain `bad`,
-    /// after at least one boot that does: i.e. the transition out of that boot mode.
-    fn wait_boot_without(&self, from: usize, bad: &str, limit: Duration) -> Result<()> {
-        let t = Instant::now();
-        let mut seen_bad;
-        loop {
-            {
-                let b = self.buf.lock().unwrap();
-                let text = String::from_utf8_lossy(&b[from.min(b.len())..]).to_string();
-                seen_bad = false;
-                for l in text.lines().filter(|l| l.contains("Kernel boot args:")) {
-                    if l.contains(bad) { seen_bad = true; } else if seen_bad && is_installed_boot(l) { return Ok(()); }
-                }
-                if let Some(i) = text.find("userspace panic") {
-                    bail!("guest panicked during the install: {}", text[i..].lines().next().unwrap_or(""));
-                }
-            }
-            if t.elapsed() > limit {
-                bail!("no boot without `{bad}` within {limit:?} (saw an {bad} boot: {seen_bad})");
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-    }
-
     fn send(&mut self, line: &str) -> Result<()> {
         // The serial tty wants CR for Enter.
         self.w.write_all(line.as_bytes())?;
@@ -411,7 +388,7 @@ fn stage2_install(rt: &Runtime, w: &Work, iso: &Path, progress: Progress) -> Res
     progress("stage 2: startosinstall onto the target (the longest stage)");
     let job = job_disk(w, "job-install.img", &format!("MODE=install\nTARGET_BYTES={TARGET_BYTES}\n"), false)?;
     let mut vm = Vm::launch(rt, w, "install", false, &[
-        Disk { path: w.basesystem(), format: "qcow2", snapshot: false },
+        Disk { path: w.basesystem(), format: "qcow2", snapshot: true },
         Disk { path: iso.to_path_buf(), format: "raw", snapshot: true },
         Disk { path: w.target(), format: "qcow2", snapshot: false },
         Disk { path: job, format: "raw", snapshot: true },
@@ -438,20 +415,25 @@ fn stage2_install(rt: &Runtime, w: &Work, iso: &Path, progress: Progress) -> Res
   {tail}
   full log: {}", line.trim(), w.p("install").join("serial.log").display());
     }
-    progress("  installer phases on the target (autoinstall boot, then the installed system's first boot)");
-    // After startosinstall's prepare phase the machine reboots into the installer's own environment
-    // (boot-args carry `lca-boot-mode=autoinstall-msu`; it has a loginwindow too, which is why
-    // "loginwindow" is NOT the end marker). The install is complete when a boot appears whose
-    // kernel boot-args no longer say autoinstall.
-    vm.con.wait_boot_without(m, "autoinstall", Duration::from_secs(90 * 60))?;
-    progress("  installed system booted; letting its first boot settle");
-    std::thread::sleep(Duration::from_secs(120));
-    let mut q = wsm_core::qmp::Qmp::connect(&vm.qmp_sock, Duration::from_secs(5))?;
-    q.execute("system_powerdown", serde_json::json!({}))?;
-    if !vm.wait_exit(Duration::from_secs(120))? {
-        progress("  ACPI shutdown was not handled; Recovery will replay APFS and verify the sealed snapshot before injection");
+    // Wait until macOS flushes NVRAM and resets at the end of the prepare phase, then shut down
+    // the multi-disk VM so BaseSystem/ISO are detached before `autoinstall-msu` runs on target.
+    let reboot_mark = vm.con.mark();
+    let _ = vm.con.wait_any(reboot_mark, &["MACH Reboot"], Duration::from_secs(180));
+    vm.kill();
+    drop(vm);
+    progress("  prepare phase finished; continuing installer phases on target disk only");
+    stage2_resume(rt, w, progress)
+}
+
+/// Detect OVMF boot failure signatures early so builds fail fast instead of hitting a 90-minute timeout.
+fn detect_efi_boot_failure(text: &str) -> Option<&'static str> {
+    if text.contains("BdsDxe: failed to load Boot0001") {
+        return Some("BdsDxe failed to load Boot0001");
     }
-    Ok(())
+    if text.contains("UEFI Interactive Shell") {
+        return Some("dropped to UEFI Interactive Shell");
+    }
+    None
 }
 
 /// The final ramrod restore boot drops `autoinstall` but still boots an installer ramdisk.
@@ -475,6 +457,9 @@ fn stage2_resume(rt: &Runtime, w: &Work, progress: Progress) -> Result<()> {
             let text = String::from_utf8_lossy(&b);
             if text.lines().any(is_installed_boot) { break; }
             anyhow::ensure!(!text.contains("panic(cpu"), "guest panicked; see install-resume/serial.log");
+            if let Some(reason) = detect_efi_boot_failure(&text) {
+                bail!("firmware boot failure during resume ({reason}); see install-resume/serial.log");
+            }
         }
         anyhow::ensure!(start.elapsed() < Duration::from_secs(90 * 60), "resumed installer never reached the installed OS");
         std::thread::sleep(Duration::from_millis(500));
@@ -718,7 +703,7 @@ pub fn run_lite(home: &Path, rt: &Runtime, iso: &Path, extras: Option<&Path>, pr
 
 #[cfg(test)]
 mod tests {
-    use super::is_installed_boot;
+    use super::{detect_efi_boot_failure, is_installed_boot};
 
     #[test]
     fn excludes_all_observed_installer_boot_modes() {
@@ -727,5 +712,12 @@ mod tests {
         }
         assert!(is_installed_boot("Kernel boot args: '-v keepsyms=1 serial=3 debug=0x108 '"));
         assert!(!is_installed_boot("loginwindow started inside Recovery"));
+    }
+
+    #[test]
+    fn detects_efi_shell_and_missing_boot_device() {
+        assert!(detect_efi_boot_failure("BdsDxe: failed to load Boot0001 \"UEFI QEMU HARDDISK\"").is_some());
+        assert!(detect_efi_boot_failure("UEFI Interactive Shell v2.2").is_some());
+        assert!(detect_efi_boot_failure("BdsDxe: loading Boot0001 \"UEFI QEMU HARDDISK\"").is_none());
     }
 }

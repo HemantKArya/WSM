@@ -133,8 +133,11 @@ pub fn build_env(m: &Manifest, rt: &Runtime, logs: &Path) -> Vec<(String, String
     ];
     if m.gpu {
         e.push(("REIMS_VGPU_WINDOW".into(), "1".into()));
-        e.push(("REIMS_VGPU_LOG".into(), "info".into()));
-        e.push(("REIMS_VGPU_STATS".into(), "1".into()));
+        let debug_gpu = std::env::var_os("WSM_GPU_DEBUG").is_some();
+        e.push(("REIMS_VGPU_LOG".into(), if debug_gpu { "info" } else { "warn" }.into()));
+        if debug_gpu {
+            e.push(("REIMS_VGPU_STATS".into(), "1".into()));
+        }
         e.push(("REIMS_VGPU_LAB_LOG_DIR".into(), fwd(logs)));
     }
     e

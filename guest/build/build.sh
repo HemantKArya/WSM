@@ -164,11 +164,11 @@ inject)
     rm -f "$D/private/var/db/.AppleSetupTermsOfService"
     # Removing the compressed installer payload does not zero its old APFS extents. Without this,
     # qemu-img convert retains the deleted payload and the distributable stays needlessly large.
-    # Keep 2 GiB free for APFS metadata; QEMU detects these zero writes and unmaps their clusters.
+    # Keep 4 GiB free for APFS metadata/unlink transactions; QEMU detects these zero writes and unmaps their clusters.
     free_kb=$(df -k "$D" | awk 'NR == 2 {print $4}')
-    blocks=$(( (free_kb - 2097152) / 8192 ))
+    blocks=$(( (free_kb - 4194304) / 8192 ))
     if [ "$blocks" -gt 0 ]; then
-        say "zeroing $blocks free-space blocks (8 MiB), retaining 2 GiB free"
+        say "zeroing $blocks free-space blocks (8 MiB), retaining 4 GiB free"
         dd if=/dev/zero of="$D/.wsm-zero-free-space" bs=8m count="$blocks" || {
             rm -f "$D/.wsm-zero-free-space"; fail "zero free space"
         }
