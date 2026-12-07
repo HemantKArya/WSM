@@ -40,6 +40,15 @@ apply_user_preferences() {
         as_user defaults write com.apple.universalaccess "$pref" -bool true 2>/dev/null \
             || echo "warning: could not set $pref for $USER_NAME" >&2
     done
+    as_user defaults write NSGlobalDomain METAL_ERROR_MODE -int 5 2>/dev/null || true
+    as_user defaults write com.apple.dock expose-animation-duration -float 0.1 2>/dev/null || true
+    as_user defaults write com.apple.dock launchanim -bool false 2>/dev/null || true
+    as_user defaults write com.apple.dock mru-spaces -bool false 2>/dev/null || true
+    as_user defaults write com.apple.dock springboard-show-duration -float 0 2>/dev/null || true
+    as_user defaults write com.apple.dock springboard-hide-duration -float 0 2>/dev/null || true
+    as_user defaults write com.apple.dock workspaces-swoosh-animation-off -bool true 2>/dev/null || true
+    as_user defaults write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false 2>/dev/null || true
+    as_user defaults write NSGlobalDomain NSWindowResizeTime -float 0.001 2>/dev/null || true
     pic=""
     for p in "/System/Library/Desktop Pictures/Solid Colors/"*; do [ -f "$p" ] && { pic=$p; break; }; done
     [ -n "$pic" ] || { echo "warning: no solid-colour desktop picture found" >&2; return 0; }
@@ -62,6 +71,10 @@ apply_user_preferences() {
 
 bring_up_windowserver() {
     ws_up && return 0
+    if [ "$(defaults read /Library/Preferences/.GlobalPreferences METAL_ERROR_MODE 2>/dev/null || echo 0)" != "5" ]; then
+        defaults write /Library/Preferences/.GlobalPreferences METAL_ERROR_MODE -int 5
+        chmod 644 /Library/Preferences/.GlobalPreferences.plist
+    fi
     for l in com.apple.WindowServer com.apple.loginwindow com.apple.logind; do
         launchctl enable "system/$l" 2>/dev/null
         p=/System/Library/LaunchDaemons/$l.plist
@@ -79,15 +92,16 @@ start_session() {
     # a session needs the loginwindow to (re)evaluate autologin
     pkill -x loginwindow 2>/dev/null
     i=0
-    while [ $i -lt 120 ]; do
+    while [ $i -lt 360 ]; do
         if session_up; then
+            pkill -9 -x "Installer Progress" 2>/dev/null || true
             sleep 3   # let Dock/WallpaperAgent settle before changing preferences
             apply_user_preferences
             return 0
         fi
         sleep 0.5; i=$((i + 1))
     done
-    echo "desktop session for $USER_NAME not up after 60 s" >&2
+    echo "desktop session for $USER_NAME not up after 180 s" >&2
     return 1
 }
 
