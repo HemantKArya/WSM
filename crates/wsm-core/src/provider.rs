@@ -136,6 +136,16 @@ pub fn build_env(m: &Manifest, rt: &Runtime, logs: &Path) -> Vec<(String, String
         e.push(("REIMS_VGPU_LOG".into(), "info".into()));
         e.push(("REIMS_VGPU_STATS".into(), "1".into()));
         e.push(("REIMS_VGPU_LAB_LOG_DIR".into(), fwd(logs)));
+        // Disable implicit Vulkan layers (NVIDIA Overlay, Steam Overlay/Fossilize, RTSS,
+        // Epic Online Services, OBS) that hook the Reims vGPU swapchain and can freeze
+        // the window ("Not Responding") during login or window resize.
+        e.push(("VK_LOADER_LAYERS_DISABLE".into(), "~implicit~".into()));
+        e.push(("DISABLE_VK_LAYER_VALVE_steam_overlay_1".into(), "1".into()));
+        e.push(("DISABLE_VK_LAYER_VALVE_steam_fossilize_1".into(), "1".into()));
+        e.push(("DISABLE_RTSS_VK_LAYER".into(), "1".into()));
+        e.push(("EOS_OVERLAY_DISABLE".into(), "1".into()));
+        e.push(("DISABLE_VK_LAYER_NV_present_1".into(), "1".into()));
+        e.push(("DISABLE_VK_LAYER_OBS_HOOK_1".into(), "1".into()));
     }
     e
 }
@@ -273,5 +283,17 @@ mod tests {
         assert!(a.iter().any(|x| x.contains("apple-gfx-pci")));
         assert!(a.windows(2).any(|w| w[0] == "-incoming" && w[1] == "unix:C:/w/instances/default/migrate.sock"));
         assert!(a.windows(2).any(|w| w[0] == "-m" && w[1] == "4096M"));
+    }
+
+    #[test]
+    fn gpu_env_disables_implicit_vulkan_layers() {
+        let (m_gpu, d_gpu, rt_gpu) = fixture(true);
+        let env_gpu = build_env(&m_gpu, &rt_gpu, &d_gpu.logs());
+        assert!(env_gpu.iter().any(|(k, v)| k == "VK_LOADER_LAYERS_DISABLE" && v == "~implicit~"));
+        assert!(env_gpu.iter().any(|(k, v)| k == "DISABLE_VK_LAYER_VALVE_steam_overlay_1" && v == "1"));
+
+        let (m_hl, d_hl, rt_hl) = fixture(false);
+        let env_hl = build_env(&m_hl, &rt_hl, &d_hl.logs());
+        assert!(!env_hl.iter().any(|(k, _)| k == "VK_LOADER_LAYERS_DISABLE"));
     }
 }
