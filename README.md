@@ -138,6 +138,40 @@ wsm                   # shell
 `wsm uninstall --yes` removes the runtime folder, its PATH entry and the per-user GPU preference;
 `--portable` leaves Windows settings alone.
 
+## Troubleshoot software downloads in the guest
+
+The **lite base is headless**. Use its [Command Line Tools and Homebrew setup](#two-bases-light-core-and-full-gpu)
+for command-line software, not a desktop installer. On the **full GPU base**, distinguish an App Store error
+from a Safari download or a failed installer: successful web browsing does not establish that App Store
+downloads work on that VM.
+
+Start with these read-only checks from Windows PowerShell, using the same instance where the download failed:
+
+```powershell
+wsm status
+wsm exec -- uname -m
+wsm exec -- curl --fail --show-error --silent --location --max-time 20 --output /dev/null https://example.com/
+wsm exec -- df -h /tmp
+```
+
+Use `wsm --name YOUR_INSTANCE` instead of `wsm` for a named instance. No output from the curl command means
+the HTTPS check succeeded. A DNS, timeout, or certificate error helps narrow down a guest networking problem.
+If the check passes, note which source failed (App Store, Safari, or a package manager) and the exact error.
+Also check free space on the volume where you are actually downloading or installing the file. A completed
+download that will not run is a separate problem: choose an **Intel (x86-64) or Universal** macOS build
+compatible with the guest version, not an Apple Silicon-only build.
+
+For vendor-provided installers, if direct downloading in the VM is the only problem, you can download the
+official file on Windows, check the vendor's checksum if available, then copy it into the guest:
+
+```powershell
+wsm cp "C:\Downloads\app.dmg" :/tmp/app.dmg
+```
+
+This does not fix App Store sign-in or make unsupported apps run. Use `wsm cp` rather than the default WebDAV
+mount for large files. When reporting a failure, include the WSM version, lite/full base, software source,
+and error text without account details or download tokens.
+
 ## Commands
 
 | command | does |
